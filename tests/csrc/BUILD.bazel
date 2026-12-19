@@ -748,6 +748,12 @@ torch_neuronx_cc_test(
 )
 
 torch_neuronx_cc_test(
+    name = "ScalarDeviceMemoryCacheHeapTest",
+    srcs = ["core/allocator/ScalarDeviceMemoryCacheHeapTest.cpp"],
+    deps = ["//:runtime"],
+)
+
+torch_neuronx_cc_test(
 name = "FunctionPruneUtilsTest",
     srcs = ["core/concatenation/FunctionPruneUtilsTest.cpp"],
     deps = [
