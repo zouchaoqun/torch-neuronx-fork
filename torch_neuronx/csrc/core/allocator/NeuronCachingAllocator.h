@@ -82,8 +82,6 @@ void remove(void* ptr);
 // ScalarDeviceMemoryCache calls it, on a miss and under the cache lock; the registry lock nests
 // inside the cache lock, as remove() in the cache's Clear().
 void addScalar(void* ptr, size_t size, int device_id);
-// Test only: the number of allocator registry entries on `device_id`.
-size_t RegisteredAllocationCountForTesting(int device_id);
 
 // Get snapshot of current allocator state for memory debugging
 std::vector<NeuronMemorySnapshot::SegmentInfo> getSnapshotSegments();

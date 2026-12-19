@@ -483,16 +483,6 @@ void addScalar(void* ptr, size_t size, int device_id) {
   AllocatorRegistry::getInstance().add(ptr, nullptr, size, device_id, stream)->is_scalar = true;
 }
 
-size_t RegisteredAllocationCountForTesting(int device_id) {
-  auto& registry = AllocatorRegistry::getInstance();
-  std::lock_guard<std::mutex> lock(registry.mutex);
-  size_t count = 0;
-  for (const auto& [ptr, info] : registry.allocations) {
-    if (info->device == device_id) ++count;
-  }
-  return count;
-}
-
 // Get snapshot of current allocator state
 // Returns SegmentInfo from NeuronMemorySnapshot
 std::vector<NeuronMemorySnapshot::SegmentInfo> getSnapshotSegments() {

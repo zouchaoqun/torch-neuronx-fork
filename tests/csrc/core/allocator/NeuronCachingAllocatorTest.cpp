@@ -501,11 +501,16 @@ TEST_F(NeuronCachingAllocatorTest, IdenticalScalarsShareVAAndSlice) {
 
   syncDevice();
 
-  // Identical bit patterns dedup to one shared placeholder VA (the second call
-  // is a cache hit that submits no new op) and resolve to the same slice.
+  // Identical bit patterns dedup to one shared placeholder VA and one registry entry (the
+  // second call is a cache hit that submits no new op). A second registration would replace
+  // the entry, and the two contexts would differ.
   EXPECT_EQ(a->data_ptr(), b->data_ptr());
-  EXPECT_EQ(NeuronCachingAllocator::findTensor(a->data_ptr()),
-            NeuronCachingAllocator::findTensor(b->data_ptr()));
+  EXPECT_EQ(a->storage().data_ptr().get_context(), b->storage().data_ptr().get_context());
+  // The VA and the second tensor's context resolve to the same bound slice.
+  nrt_tensor_t* slice = NeuronCachingAllocator::findTensor(a->data_ptr());
+  EXPECT_NE(slice, nullptr);
+  EXPECT_EQ(NeuronCachingAllocator::getTensorFromContext(b->storage().data_ptr().get_context()),
+            slice);
 }
 
 TEST_F(NeuronCachingAllocatorTest, ScalarEntrySurvivesTensorDestructionUntilEmptyCache) {

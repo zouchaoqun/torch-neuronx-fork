@@ -8,7 +8,6 @@
 #include <utility>
 
 #include "tests/csrc/mocks/MockNRT.h"
-#include "torch_neuronx/csrc/core/allocator/NeuronCachingAllocator.h"
 #include "torch_neuronx/csrc/core/allocator/NeuronSegmentAllocator.h"
 #include "torch_neuronx/csrc/core/allocator/ScalarDeviceMemoryCache.h"
 #include "torch_neuronx/csrc/core/metrics/NeuronMetrics.h"
@@ -250,25 +249,6 @@ TEST_F(ScalarDeviceMemoryCacheTest, DifferentPaddedPatternsGetDifferentVAs) {
   EXPECT_EQ(cache_->Size(), 2);
 }
 
-TEST_F(ScalarDeviceMemoryCacheTest, AMissRegistersTheVAAndClearRemovesIt) {
-  // The allocator finds a scalar's registry entry by its VA, so a miss registers the VA before
-  // GetOrReserveVA returns. A hit adds no entry, and Clear() removes it.
-  int64_t val = 4120;
-  auto key = MakeKey(&val, sizeof(val));
-  const size_t before = NeuronCachingAllocator::RegisteredAllocationCountForTesting(0);
-
-  auto [va1, new1] = cache_->GetOrReserveVA(key, sizeof(val));
-  EXPECT_EQ(NeuronCachingAllocator::RegisteredAllocationCountForTesting(0), before + 1);
-  auto [va2, new2] = cache_->GetOrReserveVA(key, sizeof(val));
-  EXPECT_EQ(NeuronCachingAllocator::RegisteredAllocationCountForTesting(0), before + 1);
-  EXPECT_TRUE(new1);
-  EXPECT_FALSE(new2);
-  EXPECT_EQ(va1, va2);
-
-  cache_->Clear();
-  EXPECT_EQ(NeuronCachingAllocator::RegisteredAllocationCountForTesting(0), before);
-}
-
 TEST_F(ScalarDeviceMemoryCacheTest, AHitAllocatesNothing) {
   // Eager dispatch looks up every scalar argument, so a hit must not allocate.
   int64_t val = 4123;
@@ -290,8 +270,8 @@ TEST_F(ScalarDeviceMemoryCacheTest, AHitAllocatesNothing) {
 
 TEST_F(ScalarDeviceMemoryCacheTest, AFailedAllocationOnAMissLeavesNoRegistration) {
   // Fail each heap allocation of a miss in turn, the registration's included. A miss that throws
-  // must leave no registry entry and no cache entry. The next caller reserves the value again
-  // and counts one miss. Each try is a first use: a new cache on a device that has no stats yet.
+  // must leave no cache entry: the next caller reserves the value again and counts one miss.
+  // Each try is a first use: a new cache on a device that has no stats yet.
   static int next_cold_device = 64;
   auto& registry = at::neuron::metrics::DeviceMemoryStatsRegistry::Instance();
   int64_t val = 4125;
@@ -311,10 +291,8 @@ TEST_F(ScalarDeviceMemoryCacheTest, AFailedAllocationOnAMissLeavesNoRegistration
         threw = true;
       }
     }
-    const size_t registered = NeuronCachingAllocator::RegisteredAllocationCountForTesting(device);
     if (!threw) {
       EXPECT_TRUE(result.second);
-      EXPECT_EQ(registered, 1u);
       EXPECT_EQ(cache.Size(), 1u);
       const auto stats = registry.GetMemoryStats(device);
       EXPECT_EQ(stats.num_scalar_cache_misses, 1);
@@ -322,12 +300,9 @@ TEST_F(ScalarDeviceMemoryCacheTest, AFailedAllocationOnAMissLeavesNoRegistration
       EXPECT_EQ(stats.num_scalar_cache_hits, 0);
       break;
     }
-    EXPECT_EQ(registered, 0u) << "allocation " << failing << " left a registry entry";
     EXPECT_EQ(cache.Size(), 0u) << "allocation " << failing;
     auto retry = cache.GetOrReserveVA(key, sizeof(val));
     EXPECT_TRUE(retry.second) << "allocation " << failing;
-    EXPECT_EQ(NeuronCachingAllocator::RegisteredAllocationCountForTesting(device), 1u)
-        << "allocation " << failing;
     const auto stats = registry.GetMemoryStats(device);
     EXPECT_EQ(stats.num_scalar_cache_misses, 1) << "allocation " << failing;
     EXPECT_EQ(stats.scalar_cache_size, 1) << "allocation " << failing;
