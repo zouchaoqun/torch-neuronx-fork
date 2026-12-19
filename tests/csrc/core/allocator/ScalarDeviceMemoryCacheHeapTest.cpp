@@ -6,6 +6,7 @@
 #include <new>
 #include <utility>
 
+#include "torch_neuronx/csrc/core/allocator/NeuronCachingAllocator.h"
 #include "torch_neuronx/csrc/core/allocator/ScalarDeviceMemoryCache.h"
 #include "torch_neuronx/csrc/core/metrics/NeuronMetrics.h"
 
@@ -72,6 +73,26 @@ TEST(ScalarDeviceMemoryCacheHeapTest, AHitAllocatesNothing) {
   EXPECT_EQ(allocations, 0u);
   EXPECT_FALSE(hit.second);
   EXPECT_EQ(hit.first, va);
+}
+
+TEST(ScalarDeviceMemoryCacheHeapTest, RecordingAScalarOnAnotherStreamAllocatesNothing) {
+  // A scalar entry records the default stream. A tensor that another stream made can be
+  // recorded on that stream. The cache owns the slot, so that record must not allocate.
+  ScalarDeviceMemoryCache cache(/*device_id=*/0);
+  int64_t val = 4127;
+  auto [va, is_new] = cache.GetOrReserveVA(MakeKey(&val, sizeof(val)), sizeof(val));
+  ASSERT_TRUE(is_new);
+  const c10::Device device(c10::DeviceType::PrivateUse1, 0);
+  c10::DataPtr data_ptr(va, device);
+  const c10::Stream other_stream(c10::Stream::UNSAFE, device, /*stream_id=*/32);
+
+  size_t allocations = 0;
+  {
+    HeapAllocationWatch watch;
+    NeuronCachingAllocator::recordStream(data_ptr, other_stream);
+    allocations = watch.allocations();
+  }
+  EXPECT_EQ(allocations, 0u);
 }
 
 TEST(ScalarDeviceMemoryCacheHeapTest, AFailedAllocationOnAMissLeavesNoRegistration) {

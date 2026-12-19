@@ -464,6 +464,11 @@ void recordStream(const c10::DataPtr& data_ptr, c10::Stream stream) {
   if (!info) {
     return;
   }
+  // The scalar cache owns the slot of a scalar entry. The scalar deleter frees nothing per
+  // stream, so nothing reads the streams that are recorded for a scalar entry.
+  if (info->is_scalar) {
+    return;
+  }
   auto stream_id = stream.id();
   // Skip if same as allocation stream
   if (stream_id == info->allocation_stream.id()) {
