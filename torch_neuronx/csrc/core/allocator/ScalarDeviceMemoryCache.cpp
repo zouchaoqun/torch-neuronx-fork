@@ -26,8 +26,8 @@ ScalarDeviceMemoryCache::~ScalarDeviceMemoryCache() {
   Clear();
 }
 
-std::pair<void*, bool> ScalarDeviceMemoryCache::GetOrReserveVA(
-    const ScalarKey& key, size_t data_size, const at::neuron::NeuronStream& stream) {
+std::pair<void*, bool> ScalarDeviceMemoryCache::GetOrReserveVA(const ScalarKey& key,
+                                                               size_t data_size) {
   std::lock_guard<std::mutex> lock(mutex_);
 
   auto it = key_to_va_.find(key);
@@ -64,7 +64,7 @@ std::pair<void*, bool> ScalarDeviceMemoryCache::GetOrReserveVA(
   // Register the VA before another caller can find it here. Nothing after this can fail, so
   // a registration is never left behind.
   try {
-    NeuronCachingAllocator::addScalar(va, kSlotSize, device_id_, stream);
+    NeuronCachingAllocator::addScalar(va, kSlotSize, device_id_);
   } catch (...) {
     key_to_va_.erase(it);
     munmap(va, kSlotSize);

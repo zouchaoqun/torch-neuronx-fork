@@ -15,10 +15,6 @@
 struct nrt_tensor;
 typedef struct nrt_tensor nrt_tensor_t;
 
-namespace at::neuron {
-class NeuronStream;
-}  // namespace at::neuron
-
 namespace c10_neuron {
 
 // 128-bit key representing any scalar value, zero-padded to the width of
@@ -78,7 +74,7 @@ class ScalarDeviceMemoryCache {
 
   // Dispatch thread. Look up the shared placeholder VA for `key`. On a miss,
   // reserves a new placeholder VA (host mmap of kSlotSize), registers it in the
-  // allocator registry as a scalar allocation of `stream`, and records it, then
+  // allocator registry as a scalar allocation, and records it, then
   // records hit/miss metrics. `data_size` (<= kSlotSize) is the caller's scalar
   // width; the reservation is always a full slot, because a wider dtype can
   // alias the same entry.
@@ -88,8 +84,7 @@ class ScalarDeviceMemoryCache {
   // no heap allocation.
   // @return {shared placeholder VA, is_new} — is_new true iff this call reserved
   //         it (caller must then submit the kAlloc + kWrite for the value).
-  std::pair<void*, bool> GetOrReserveVA(const ScalarKey& key, size_t data_size,
-                                        const at::neuron::NeuronStream& stream);
+  std::pair<void*, bool> GetOrReserveVA(const ScalarKey& key, size_t data_size);
 
   // Worker thread. Pack a fresh 16-byte NRT slice from a shared page (allocating
   // a new page when the current one is full). Called once per unique value from

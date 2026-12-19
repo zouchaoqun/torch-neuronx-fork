@@ -476,7 +476,10 @@ void recordStream(const c10::DataPtr& data_ptr, c10::Stream stream) {
 
 void remove(void* ptr) { AllocatorRegistry::getInstance().remove(ptr); }
 
-void addScalar(void* ptr, size_t size, int device_id, const at::neuron::NeuronStream& stream) {
+void addScalar(void* ptr, size_t size, int device_id) {
+  // Every stream shares a scalar entry, so record the device's default stream.
+  at::neuron::NeuronStream stream(
+      c10::Stream(c10::Stream::DEFAULT, c10::Device(c10::DeviceType::PrivateUse1, device_id)));
   AllocatorRegistry::getInstance().add(ptr, nullptr, size, device_id, stream)->is_scalar = true;
 }
 
@@ -550,9 +553,10 @@ std::optional<at::Tensor> createCachedScalarTensor(const void* host_data, size_t
 
   // Get VA for scalar. On a miss, the cache registers the new VA before it publishes it, so a
   // caller on another thread that gets the VA also finds its registry entry.
+  void* ptr = cache.GetOrReserveVA(key, data_size).first;
+
   auto& registry = AllocatorRegistry::getInstance();
   auto stream = at::neuron::getCurrentNeuronStream(device_id);
-  void* ptr = cache.GetOrReserveVA(key, data_size, stream).first;
 
   // Build a 0-dim tensor aliasing the shared scalar VA. The deleter frees
   // nothing: the VA and the slot are shared across every tensor with this value
