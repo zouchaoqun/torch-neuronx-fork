@@ -145,10 +145,9 @@ TEST(ScalarDeviceMemoryCacheHeapTest, RecordingAScalarOnAnotherStreamAllocatesNo
   EXPECT_EQ(allocations, 0u);
 }
 
-TEST(ScalarDeviceMemoryCacheHeapTest, AFailedMissFreesItsAllocationsAndCanBeRetried) {
+TEST(ScalarDeviceMemoryCacheHeapTest, AFailedMissLeavesNoEntryAndFreesItsAllocations) {
   // Fail each heap allocation of a miss in turn, the registration's included. A miss that throws
-  // must free each block that it allocated and leave no cache entry. The next caller then
-  // reserves the value again and counts one miss.
+  // must leave no cache entry, count no miss, and free each block that it allocated.
   // Each trial starts from the same state: a new cache for a device with no stats, and the same
   // allocator registry. Each trial must make the allocations of a miss that fails nothing, up to
   // the failed one. The warm-up makes the first-use allocations of the two registries, so no
@@ -205,15 +204,13 @@ TEST(ScalarDeviceMemoryCacheHeapTest, AFailedMissFreesItsAllocationsAndCanBeRetr
         << "allocation " << failing << ": the trial did not start from the same state";
 
     EXPECT_EQ(cache->Size(), 0u) << "allocation " << failing;
-    auto retry = cache->GetOrReserveVA(key, sizeof(val));
-    EXPECT_TRUE(retry.second) << "allocation " << failing;
     const auto stats = stats_registry.GetMemoryStats(device);
-    EXPECT_EQ(stats.num_scalar_cache_misses, 1) << "allocation " << failing;
-    EXPECT_EQ(stats.scalar_cache_size, 1) << "allocation " << failing;
-    EXPECT_EQ(stats.num_scalar_cache_hits, 0) << "allocation " << failing;
+    EXPECT_EQ(stats.num_scalar_cache_misses, 0) << "allocation " << failing;
+    EXPECT_EQ(stats.scalar_cache_size, 0) << "allocation " << failing;
 
-    // The cache frees the buckets of its map when it is destroyed. The registry keeps the stats
-    // of the device for the process.
+    // Check the blocks before a new miss. A new miss can get the same VA again, and its
+    // registration replaces a registry entry that the failed miss left. The cache frees the
+    // buckets of its map when it is destroyed. The registry keeps the device stats.
     const void* device_stats = &stats_registry.GetDeviceStats(device);
     cache.reset();
     EXPECT_EQ(UnfreedWatchedBlocks(device_stats), 0u) << "allocation " << failing;
