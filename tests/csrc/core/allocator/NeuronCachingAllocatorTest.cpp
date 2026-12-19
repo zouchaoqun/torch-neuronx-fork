@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <future>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -748,6 +749,72 @@ TEST_F(NeuronCachingAllocatorTest, EmptyCacheKeepsASlotThatAnOperationQueuedDuri
   // With no use during the drain, the next emptyCache() frees the slot.
   NeuronCachingAllocator::emptyCache();
   EXPECT_EQ(NeuronCachingAllocator::findTensor(va), nullptr);
+}
+
+TEST_F(NeuronCachingAllocatorTest, AnAllocationRecordedOnAnotherStreamLivesUntilThatStreamRuns) {
+  // recordStream() of an ordinary allocation on a user stream keeps its block until the work
+  // queued on that stream before the free has run, even after the allocation's own stream is
+  // done. Here the user stream is blocked when the allocation is freed.
+  // With NEURON_LAUNCH_BLOCKING=1, each submission returns after its operation has run, so this
+  // thread would wait on the blocker that it has to release.
+  if (const char* blocking = std::getenv("NEURON_LAUNCH_BLOCKING");
+      blocking != nullptr && std::string(blocking) == "1") {
+    GTEST_SKIP() << "needs NEURON_LAUNCH_BLOCKING=0: the case needs asynchronous submission";
+  }
+  auto default_stream = at::neuron::getDefaultNeuronStream(0);
+  auto user_stream = at::neuron::NeuronStream::createStream(0);
+  if (user_stream.id() == default_stream.id()) {
+    GTEST_SKIP() << "needs TORCH_NEURONX_ENABLE_STREAMS=1";
+  }
+  syncDevice();
+
+  std::promise<void> user_stream_blocked, release_user_stream;
+  auto release_user_stream_future = release_user_stream.get_future().share();
+  // A blocker that stops its wait early lets the user stream run before the check below.
+  std::atomic<bool> user_stream_released{false};
+  submitHostOperation(user_stream, [&] {
+    user_stream_blocked.set_value();
+    user_stream_released =
+        release_user_stream_future.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+  });
+  if (user_stream_blocked.get_future().wait_for(std::chrono::seconds(10)) !=
+      std::future_status::ready) {
+    // Release the operation if it starts late, and wait for it before its state goes away.
+    release_user_stream.set_value();
+    syncDevice();
+    FAIL() << "the user stream did not start the blocking operation in 10 s";
+  }
+
+  void* ptr = nullptr;
+  {
+    auto dp = allocate(4096);
+    ptr = dp.get();
+    NeuronCachingAllocator::recordStream(dp, user_stream.unwrap());
+  }
+  // The default stream binds the block, then runs its part of the free. synchronize() drains it
+  // first and then waits on the blocked user stream, so it runs on another thread, and the hook
+  // reports when the default stream is drained.
+  std::promise<void> default_drained;
+  g_default_stream_drained = &default_drained;
+  at::neuron::SetStreamSynchronizedHookForTesting(&SignalDefaultStreamDrained);
+  std::thread sync_thread([] { at::neuron::synchronize(0); });
+  const bool default_stream_drained =
+      default_drained.get_future().wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+  const bool live_while_user_stream_blocked = NeuronCachingAllocator::findTensor(ptr) != nullptr;
+  release_user_stream.set_value();
+  sync_thread.join();
+  at::neuron::SetStreamSynchronizedHookForTesting(nullptr);
+  g_default_stream_drained = nullptr;
+  syncDevice();
+
+  ASSERT_NE(ptr, nullptr);
+  ASSERT_TRUE(default_stream_drained) << "synchronize() did not drain the default stream in 10 s";
+  ASSERT_TRUE(user_stream_released)
+      << "the blocking operation on the user stream timed out before the test released it";
+  EXPECT_TRUE(live_while_user_stream_blocked)
+      << "the free returned the block before the recorded stream ran";
+  EXPECT_EQ(NeuronCachingAllocator::findTensor(ptr), nullptr)
+      << "the block was not freed after the recorded stream ran";
 }
 
 TEST_F(NeuronCachingAllocatorTest, RegisteredAllocatorIsDeviceAllocator) {
