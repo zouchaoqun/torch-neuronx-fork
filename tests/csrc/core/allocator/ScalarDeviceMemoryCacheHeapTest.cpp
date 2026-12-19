@@ -145,48 +145,68 @@ TEST(ScalarDeviceMemoryCacheHeapTest, RecordingAScalarOnAnotherStreamAllocatesNo
   EXPECT_EQ(allocations, 0u);
 }
 
+namespace {
+// The failed-miss tests need a device with no stats for each trial: on a device's first miss,
+// a cache that gets the stats on a miss allocates them, and that allocation must be failed
+// too. The stats registry keeps the stats of a device for the life of the process, so each
+// trial takes a new device id, also when --gtest_repeat runs the tests again in one process.
+// c10::DeviceIndex has 8 bits, so the ids end at kLastSweepDevice. Device 0 is for the other
+// tests.
+constexpr int kLastSweepDevice = 127;
+constexpr int kMaxTrials = 16;
+int g_next_sweep_device = 1;
+
+int NewSweepDevice() {
+  EXPECT_LT(g_next_sweep_device, kLastSweepDevice)
+      << "no device id left for a trial: run fewer --gtest_repeat iterations";
+  return std::min(g_next_sweep_device++, kLastSweepDevice - 1);
+}
+
+// Makes the first-use allocations of the two registries, so that no trial fails them: it grows
+// the stats vector past every trial device, and gives the allocator registry its buckets with
+// one miss on a cache that it then destroys. Then records the sizes of the allocations of a
+// miss that fails nothing, on a new device, and checks its result.
+std::vector<size_t> WarmUpAndRecordAMiss(const ScalarKey& key, size_t size) {
+  auto& stats_registry = at::neuron::metrics::DeviceMemoryStatsRegistry::Instance();
+  stats_registry.GetDeviceStats(kLastSweepDevice);
+  {
+    ScalarDeviceMemoryCache cache(kLastSweepDevice);
+    cache.GetOrReserveVA(key, size);
+  }
+  const int device = NewSweepDevice();
+  ScalarDeviceMemoryCache cache(device);
+  std::pair<void*, bool> result{};
+  {
+    HeapAllocationWatch watch;
+    result = cache.GetOrReserveVA(key, size);
+  }
+  auto sizes = WatchedAllocationSizes();
+  EXPECT_TRUE(result.second);
+  EXPECT_EQ(cache.Size(), 1u);
+  const auto stats = stats_registry.GetMemoryStats(device);
+  EXPECT_EQ(stats.num_scalar_cache_misses, 1);
+  EXPECT_EQ(stats.scalar_cache_size, 1);
+  EXPECT_EQ(stats.num_scalar_cache_hits, 0);
+  return sizes;
+}
+}  // namespace
+
 TEST(ScalarDeviceMemoryCacheHeapTest, AFailedMissLeavesNoEntryAndFreesItsAllocations) {
   // Fail each heap allocation of a miss in turn, the registration's included. A miss that throws
   // must leave no cache entry, count no miss, and free each block that it allocated.
-  // Each trial starts from the same state: a new cache for a device with no stats, and the same
-  // allocator registry. Each trial must make the allocations of a miss that fails nothing, up to
-  // the failed one. The warm-up makes the first-use allocations of the two registries, so no
-  // trial fails them.
+  // Each trial starts from the same state: a new cache for a new device with no stats, and the
+  // same allocator registry. Each trial must make the allocations of a miss that fails nothing,
+  // up to the failed one.
   auto& stats_registry = at::neuron::metrics::DeviceMemoryStatsRegistry::Instance();
-  constexpr int kMaxTrials = 16;
-  constexpr int kFirstDevice = 64;
-  constexpr int kWarmUpDevice = kFirstDevice + kMaxTrials + 1;
   int64_t val = 4125;
   const auto key = MakeKey(&val, sizeof(val));
-  stats_registry.GetDeviceStats(kWarmUpDevice);
-  {
-    ScalarDeviceMemoryCache cache(kWarmUpDevice);
-    cache.GetOrReserveVA(key, sizeof(val));
-  }
-
-  int device = kFirstDevice;
-  std::vector<size_t> reference;
-  {
-    ScalarDeviceMemoryCache cache(device);
-    std::pair<void*, bool> result{};
-    {
-      HeapAllocationWatch watch;
-      result = cache.GetOrReserveVA(key, sizeof(val));
-    }
-    reference = WatchedAllocationSizes();
-    EXPECT_TRUE(result.second);
-    EXPECT_EQ(cache.Size(), 1u);
-    const auto stats = stats_registry.GetMemoryStats(device);
-    EXPECT_EQ(stats.num_scalar_cache_misses, 1);
-    EXPECT_EQ(stats.scalar_cache_size, 1);
-    EXPECT_EQ(stats.num_scalar_cache_hits, 0);
-  }
+  const std::vector<size_t> reference = WarmUpAndRecordAMiss(key, sizeof(val));
   ASSERT_GT(reference.size(), 0u) << "the miss made no allocation to fail";
   ASSERT_LE(reference.size(), static_cast<size_t>(kMaxTrials))
       << "a miss should finish within 16 allocations";
 
   for (size_t failing = 0; failing < reference.size(); ++failing) {
-    ++device;
+    const int device = NewSweepDevice();
     std::optional<ScalarDeviceMemoryCache> cache(std::in_place, device);
     bool threw = false;
     {
@@ -214,5 +234,44 @@ TEST(ScalarDeviceMemoryCacheHeapTest, AFailedMissLeavesNoEntryAndFreesItsAllocat
     const void* device_stats = &stats_registry.GetDeviceStats(device);
     cache.reset();
     EXPECT_EQ(UnfreedWatchedBlocks(device_stats), 0u) << "allocation " << failing;
+  }
+}
+
+TEST(ScalarDeviceMemoryCacheHeapTest, ARetryOfAFailedMissOnTheSameCacheSucceeds) {
+  // Fail each heap allocation of a miss in turn, then ask the same cache for the same key again.
+  // The retry must miss again and get a slot: a VA, is_new, and one miss counted in all. These
+  // trials do not check the blocks: the retry can get the VA that the failed miss unmapped, and
+  // its registration replaces a registry entry that the failed miss left. The test above checks
+  // the blocks before any new miss.
+  auto& stats_registry = at::neuron::metrics::DeviceMemoryStatsRegistry::Instance();
+  int64_t val = 4126;
+  const auto key = MakeKey(&val, sizeof(val));
+  const std::vector<size_t> reference = WarmUpAndRecordAMiss(key, sizeof(val));
+  ASSERT_GT(reference.size(), 0u) << "the miss made no allocation to fail";
+  ASSERT_LE(reference.size(), static_cast<size_t>(kMaxTrials))
+      << "a miss should finish within 16 allocations";
+
+  for (size_t failing = 0; failing < reference.size(); ++failing) {
+    const int device = NewSweepDevice();
+    ScalarDeviceMemoryCache cache(device);
+    bool threw = false;
+    {
+      HeapAllocationWatch watch(failing);
+      try {
+        cache.GetOrReserveVA(key, sizeof(val));
+      } catch (const std::bad_alloc&) {
+        threw = true;
+      }
+    }
+    ASSERT_TRUE(threw) << "allocation " << failing;
+
+    const auto [va, is_new] = cache.GetOrReserveVA(key, sizeof(val));
+    EXPECT_NE(va, nullptr) << "allocation " << failing;
+    EXPECT_TRUE(is_new) << "allocation " << failing;
+    EXPECT_EQ(cache.Size(), 1u) << "allocation " << failing;
+    const auto stats = stats_registry.GetMemoryStats(device);
+    EXPECT_EQ(stats.num_scalar_cache_misses, 1) << "allocation " << failing;
+    EXPECT_EQ(stats.scalar_cache_size, 1) << "allocation " << failing;
+    EXPECT_EQ(stats.num_scalar_cache_hits, 0) << "allocation " << failing;
   }
 }
