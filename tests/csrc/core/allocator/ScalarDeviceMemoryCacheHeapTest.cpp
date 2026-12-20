@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <new>
@@ -158,12 +159,27 @@ int g_next_sweep_device = 1;
 
 int NewSweepDevice() { return g_next_sweep_device++; }
 
+// A death test process reports no failures, so this prints them to stderr, which the test
+// prints when the process exits with another code than 0.
+void PrintFailuresToStderr() {
+  const ::testing::TestResult* result =
+      ::testing::UnitTest::GetInstance()->current_test_info()->result();
+  for (int i = 0; i < result->total_part_count(); ++i) {
+    const ::testing::TestPartResult& part = result->GetTestPartResult(i);
+    if (part.failed()) {
+      std::fprintf(stderr, "%s:%d: %s\n", part.file_name() ? part.file_name() : "?",
+                   part.line_number(), part.message());
+    }
+  }
+}
+
 // Runs `sweep` in a new process, which exits with 1 if a check in it failed.
 void RunInANewProcess(void (*sweep)()) {
   GTEST_FLAG_SET(death_test_style, "threadsafe");
   EXPECT_EXIT(
       {
         sweep();
+        PrintFailuresToStderr();
         std::_Exit(::testing::Test::HasFailure() ? 1 : 0);
       },
       ::testing::ExitedWithCode(0), "");
