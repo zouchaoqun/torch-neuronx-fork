@@ -1,3 +1,4 @@
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -173,7 +174,9 @@ void PrintFailuresToStderr() {
   }
 }
 
-// Runs `sweep` in a new process, which exits with 1 if a check in it failed.
+// Runs `sweep` in a new process, which exits with 1 if a check in it failed. A sanitizer that
+// recovers from a report lets the process continue, and std::_Exit skips the exit-time checks.
+// Thus the process can exit with 0 after a report, so a report in its stderr fails the test.
 void RunInANewProcess(void (*sweep)()) {
   GTEST_FLAG_SET(death_test_style, "threadsafe");
   EXPECT_EXIT(
@@ -182,7 +185,8 @@ void RunInANewProcess(void (*sweep)()) {
         PrintFailuresToStderr();
         std::_Exit(::testing::Test::HasFailure() ? 1 : 0);
       },
-      ::testing::ExitedWithCode(0), "");
+      ::testing::ExitedWithCode(0),
+      ::testing::Not(::testing::ContainsRegex("Sanitizer|runtime error:")));
 }
 
 // Makes the first-use allocations of the two registries, so that no trial fails them: it grows
